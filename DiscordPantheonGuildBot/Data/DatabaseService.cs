@@ -10,12 +10,11 @@ public class DatabaseService {
     private static bool _isInitialized = false;
 
     public DatabaseService(string dbPath = "guildbot.db") {
-        // WAL mode enables concurrent readers while writing
+        // WAL mode enables concurrent readers while writing. Do not add Cache=Shared: its table locks block those readers
         // Busy Timeout gives writers time to release locks under concurrent load
         var builder = new SqliteConnectionStringBuilder {
             DataSource = dbPath,
             Mode = SqliteOpenMode.ReadWriteCreate,
-            Cache = SqliteCacheMode.Shared,
             Pooling = true,
             DefaultTimeout = 5, // Wait up to 5 seconds if locked
             ForeignKeys = true   // Ensure cascading deletes function
@@ -293,15 +292,12 @@ public class DatabaseService {
             var command = connection.CreateCommand();
             // Optimized into a single atomic Upsert call
             // COALESCE keeps the current 'Class' column value if $class is NULL
+            // An existing character is matched ignoring case and keeps its stored name; a new one is capitalized
             command.CommandText = $@"
-        UPDATE Characters 
-        SET Class = COALESCE($class, Class), 
-            Level = $level 
-        WHERE GuildId = $guildId AND Id = ({UserCharacterIdByName});
-        ";
-            command.CommandText = @"
                 INSERT INTO Characters (GuildId, GameId, UserId, CharacterName, Class, Level)
-                VALUES ($guildId, $gameId, $userId, $characterName, $class, $level)
+                VALUES ($guildId, $gameId, $userId,
+                    COALESCE((SELECT CharacterName FROM Characters WHERE Id = ({UserCharacterIdByName})), $newName),
+                    $class, $level)
                 ON CONFLICT(GameId, UserId, CharacterName) DO UPDATE SET
                     Class = COALESCE(excluded.Class, Characters.Class),
                     Level = excluded.Level;
@@ -311,19 +307,11 @@ public class DatabaseService {
             command.Parameters.AddWithValue("$gameId", character.GameId);
             command.Parameters.AddWithValue("$userId", character.UserId);
             command.Parameters.AddWithValue("$name", character.CharacterName);
+            command.Parameters.AddWithValue("$newName", CapitalizeFirst(character.CharacterName));
             command.Parameters.AddWithValue("$class", (object?)character.Class ?? DBNull.Value);
             command.Parameters.AddWithValue("$level", character.Level);
 
             int rowsAffected = await command.ExecuteNonQueryAsync();
-
-            if (rowsAffected == 0) {
-                command.Parameters["$name"].Value = CapitalizeFirst(character.CharacterName);
-                command.CommandText = @"
-            INSERT OR IGNORE INTO Characters (GuildId, GameId, UserId, CharacterName, Class, Level)
-            VALUES ($guildId, $gameId, $userId, $name, $class, $level);
-            ";
-                rowsAffected = await command.ExecuteNonQueryAsync();
-            }
     
             return rowsAffected > 0;
         }
