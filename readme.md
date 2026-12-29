@@ -43,8 +43,8 @@ The bot uses a SQLite database (`guildbot.db` by default) to store all data. Con
 
 ### Guild Commands
 - `!add <name> [class] [level]` - Register a character.
-- `!update <name> [class] [level]` - Update character details.
-- `!level <name> [level]` - Update character level.
+- `!update <name> [class] [level]` - Update character details. Allowed for the character's owner or an officer. Adds the character to your user if not found.
+- `!level <name> <level>` - Update character level. Allowed for the character's owner or an officer.
 - `!remove <name>` - Removes character or all characters if name not provided.
 - `!list` - List characters for Discord member.
 - `!setroster` - An officer level command to update a pinned roster message and associated attachments.

@@ -71,6 +71,45 @@ public class GuildCommands {
         };
     }
 
+    private static async Task<string> GetMemberName(CommandContext ctx, ulong userId) {
+        try {
+            return (await ctx.Guild!.GetMemberAsync(userId)).MemberServerName();
+        }
+        catch (DSharpPlus.Exceptions.DiscordException) {
+            // The owner may have left the server
+            return "Unknown";
+        }
+    }
+
+    // Finds the character the caller may change: their own, or, for officers, another player's.
+    // Returns (true, null) if no such character exists. Returns (false, null) after telling the caller why not.
+    private async Task<(bool, Character?)> ResolveCharacter(CommandContext ctx, Game game, string name) {
+        // Names are only unique per user, so look across all owners and prefer the caller's own character
+        var matches = await Database.GetCharactersByName(game.Id, name);
+        var own = matches.FirstOrDefault(c => c.UserId == ctx.User.Id);
+        if (own is not null || matches.Count == 0) return (true, own);
+
+        if (!await IsAuthorized(ctx, "officer", game.Id)) {
+            ctx.TimedMessageAsync(
+                $"You can't update {name}. Only the character's owner or an officer can do that.").Forget();
+            return (false, null);
+        }
+
+        if (matches.Any(c => c.UserId != matches[0].UserId)) {
+            ctx.TimedMessageAsync(
+                $"More than one player has a character named {name} in game '{game.Name}', so nothing was changed. Ask the character's owner to update it.",
+                Constants.LongResponseDelay).Forget();
+            return (false, null);
+        }
+
+        return (true, matches[0]);
+    }
+
+    // Empty for the caller's own character
+    private static async Task<string> GetOwnerText(CommandContext ctx, ulong ownerId) {
+        return ownerId == ctx.User.Id ? "" : $" (owned by {await GetMemberName(ctx, ownerId)})";
+    }
+
     [Command("canconnect")]
     [Description("Checks that the backend is functioning properly.")]
     public async Task CanConnect(CommandContext ctx) {
@@ -152,16 +191,15 @@ public class GuildCommands {
         // [Description("The level of the character.")]
         // int level = 1) 
     {
+        await SaveCharacter(ctx, args, false);
+    }
+
+    private async Task SaveCharacter(CommandContext ctx, string args, bool isUpdate) {
         try {
             var (hasGame, game) = await EnsureGame(ctx);
             if (!hasGame) return;
 
             int? level = null;
-            if (!await IsAuthorized(ctx, "member", game!.Id)) {
-                await ctx.TimedMessageAsync("You must be a member to add characters.");
-                return;
-            }
-
             string? @class = null;
 
             var parts = args.Split(' ', StringSplitOptions.RemoveEmptyEntries).ToList();
@@ -173,7 +211,7 @@ public class GuildCommands {
             args = string.Join(' ', parts);
             string nameArgs = args;
 
-            var allowedClasses = await Database.GetAllowedClasses(game.Id);
+            var allowedClasses = await Database.GetAllowedClasses(game!.Id);
             allowedClasses = allowedClasses.OrderByDescending(c => c.Length).ToList();
 
             foreach (var allowedClass in allowedClasses) {
@@ -213,33 +251,46 @@ public class GuildCommands {
             //     @class = matchingClass; // Use the properly cased version from DB
             // }
 
-            if (!level.HasValue) level = 1;
+            Character? target = null;
+            if (isUpdate) {
+                (var allowed, target) = await ResolveCharacter(ctx, game, name);
+                if (!allowed) return;
+            }
+
+            // No existing character to update means we are adding one for the caller
+            if (target is null && !await IsAuthorized(ctx, "member", game.Id)) {
+                await ctx.TimedMessageAsync("You must be a member to add characters.");
+                return;
+            }
+
             var character = new Character {
                 GuildId = ctx.Guild!.Id,
                 GameId = game.Id,
-                UserId = ctx.User.Id,
+                UserId = target?.UserId ?? ctx.User.Id,
                 CharacterName = name,
                 Class = @class,
-                Level = level ?? 1
+                Level = level ?? target?.Level ?? 1 // An update without a level keeps the current one
             };
 
             // Check if this is their first character in this game
-            var existingCharacters = await Database.GetUserCharacters(game.Id, ctx.User.Id);
+            var existingCharacters = await Database.GetUserCharacters(game.Id, character.UserId);
             var isFirstCharacter = existingCharacters.Count == 0;
 
             var success = await Database.AddCharacter(character);
             if (success) {
                 await SetRoster(ctx);
-                existingCharacters = await Database.GetUserCharacters(game.Id, ctx.User.Id);
-                var currentCharacter = existingCharacters.SingleOrDefault(c => c.CharacterName == name);
+                var savedCharacters = await Database.GetCharactersByName(game.Id, name);
+                var currentCharacter = savedCharacters.FirstOrDefault(c => c.UserId == character.UserId);
                 if(currentCharacter==null) throw new Exception("Character not found");
+                name = currentCharacter.CharacterName;
                 if (isFirstCharacter && !string.IsNullOrEmpty(game.WelcomeMessage)) {
                     ctx.TimedMessageAsync(
                             $"{game.WelcomeMessage}\n\nRoster updated for {name} ({currentCharacter.Class ?? ""}, Level {currentCharacter.Level}).")
                         .Forget();
                 }
                 else {
-                    ctx.TimedMessageAsync($"Roster updated for {name} ({currentCharacter.Class ?? ""}, Level {currentCharacter.Level}) .")
+                    var ownerText = await GetOwnerText(ctx, character.UserId);
+                    ctx.TimedMessageAsync($"Roster updated for {name} ({currentCharacter.Class ?? ""}, Level {currentCharacter.Level}){ownerText}.")
                         .Forget();
                 }
             }
@@ -260,7 +311,7 @@ public class GuildCommands {
 
     // !update Synn Wizard 11
     [Command("update")]
-    [Description("Updates a character for your user. Will also Add if not found.")]
+    [Description("Updates a character (character owner or officer). Will also Add to your user if not found.")]
     public async Task UpdateCharacter(CommandContext ctx,
         [RemainingText] string args
         // [Description("The name of the character.")]
@@ -270,7 +321,7 @@ public class GuildCommands {
         // [Description("The level of the character.")]
         // int level = 1
     ) {
-        await AddCharacter(ctx, args);
+        await SaveCharacter(ctx, args, true);
         //await AddCharacter(ctx, name, @class, level);
         // try {
         //     var (hasGame, game) = await EnsureGame(ctx);
@@ -344,7 +395,7 @@ public class GuildCommands {
 
     // !level Synn 11
     [Command("level")]
-    [Description("Changes a character's level. Ex. !level Synn 11")]
+    [Description("Changes a character's level (character owner or officer). Ex. !level Synn 11")]
     public async Task ChangeLevel(CommandContext ctx,
         [Description("The character name and new level (e.g., !level Synn 11 or !level Great Name 11)")] [RemainingText]
         string args) {
@@ -370,14 +421,23 @@ public class GuildCommands {
             parts.RemoveAt(parts.Count - 1);
             string name = string.Join(' ', parts);
 
-            var success = await Database.UpdateCharacterLevel(game!.Id, ctx.User.Id, name, level);
+            var (allowed, target) = await ResolveCharacter(ctx, game!, name);
+            if (!allowed) return;
+
+            if (target is null) {
+                ctx.TimedMessageAsync($"Character {name} not found in game '{game!.Name}'.").Forget();
+                return;
+            }
+
+            var success = await Database.UpdateCharacterLevel(game!.Id, target.UserId, target.CharacterName, level);
 
             if (success) {
                 await SetRoster(ctx);
-                ctx.TimedMessageAsync($"Changed {name}'s level to {level} in game '{game.Name}'.").Forget();
+                var ownerText = await GetOwnerText(ctx, target.UserId);
+                ctx.TimedMessageAsync($"Changed {target.CharacterName}'s level to {level}{ownerText} in game '{game.Name}'.").Forget();
             }
             else {
-                ctx.TimedMessageAsync($"Character {name} not found for your user in game '{game.Name}'.").Forget();
+                ctx.TimedMessageAsync($"Character {name} not found in game '{game.Name}'.").Forget();
             }
         }
         catch (Exception ex) {

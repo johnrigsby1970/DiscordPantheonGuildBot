@@ -243,34 +243,52 @@ public class DatabaseService {
         return mappings;
     }
 
+    // SQLite's built-in NOCASE only folds A-Z, so register a collation that handles names like "Élan" too
+    private static void AddNameCollation(SqliteConnection connection) {
+        connection.CreateCollation("NAME_NOCASE", (x, y) => string.Compare(x, y, StringComparison.OrdinalIgnoreCase));
+    }
+
+    // Selects one of a user's characters by name, ignoring case. Older data may contain names that differ only by
+    // case, so prefer the exact spelling and never match more than one row.
+    private const string UserCharacterIdByName = @"
+            SELECT Id FROM Characters
+            WHERE GameId = $gameId AND UserId = $userId AND CharacterName = $name COLLATE NAME_NOCASE
+            ORDER BY CharacterName = $name DESC, Id LIMIT 1";
+
+    private static string CapitalizeFirst(string name) {
+        return name.Length == 0 ? name : char.ToUpperInvariant(name[0]) + name[1..];
+    }
+
     public async Task<bool> AddCharacter(Character character) {
         try {
             using var connection = new SqliteConnection(_connectionString);
             await connection.OpenAsync();
+            AddNameCollation(connection);
 
             var command = connection.CreateCommand();
 
             // COALESCE keeps the current 'Class' column value if $class is NULL
-            command.CommandText = @"
+            command.CommandText = $@"
         UPDATE Characters 
         SET Class = COALESCE($class, Class), 
             Level = $level 
-        WHERE GuildId = $guildId AND GameId = $gameId AND UserId = $userId AND CharacterName = $characterName;
+        WHERE GuildId = $guildId AND Id = ({UserCharacterIdByName});
         ";
 
             command.Parameters.AddWithValue("$guildId", character.GuildId);
             command.Parameters.AddWithValue("$gameId", character.GameId);
             command.Parameters.AddWithValue("$userId", character.UserId);
-            command.Parameters.AddWithValue("$characterName", character.CharacterName);
+            command.Parameters.AddWithValue("$name", character.CharacterName);
             command.Parameters.AddWithValue("$class", (object?)character.Class ?? DBNull.Value);
             command.Parameters.AddWithValue("$level", character.Level);
 
             int rowsAffected = await command.ExecuteNonQueryAsync();
 
             if (rowsAffected == 0) {
+                command.Parameters["$name"].Value = CapitalizeFirst(character.CharacterName);
                 command.CommandText = @"
             INSERT OR IGNORE INTO Characters (GuildId, GameId, UserId, CharacterName, Class, Level)
-            VALUES ($guildId, $gameId, $userId, $characterName, $class, $level);
+            VALUES ($guildId, $gameId, $userId, $name, $class, $level);
             ";
                 rowsAffected = await command.ExecuteNonQueryAsync();
             }
@@ -305,10 +323,11 @@ public class DatabaseService {
     public async Task<bool> RemoveCharacter(int gameId, ulong userId, string name) {
         using var connection = new SqliteConnection(_connectionString);
         await connection.OpenAsync();
+        AddNameCollation(connection);
 
         var command = connection.CreateCommand();
         command.CommandText =
-            "DELETE FROM Characters WHERE GameId = $gameId AND UserId = $userId AND CharacterName = $name;";
+            $"DELETE FROM Characters WHERE Id = ({UserCharacterIdByName});";
         command.Parameters.AddWithValue("$gameId", gameId);
         command.Parameters.AddWithValue("$userId", userId);
         command.Parameters.AddWithValue("$name", name);
@@ -359,9 +378,14 @@ public class DatabaseService {
         var characters = new List<Character>();
         using var connection = new SqliteConnection(_connectionString);
         await connection.OpenAsync();
+        AddNameCollation(connection);
 
         var command = connection.CreateCommand();
-        command.CommandText = "SELECT * FROM Characters WHERE GameId = $gameId AND CharacterName = $name;";
+        // Exact spelling first, matching the order in UserCharacterIdByName
+        command.CommandText = @"
+            SELECT * FROM Characters
+            WHERE GameId = $gameId AND CharacterName = $name COLLATE NAME_NOCASE
+            ORDER BY CharacterName = $name DESC, Id;";
         command.Parameters.AddWithValue("$gameId", gameId);
         command.Parameters.AddWithValue("$name", name);
 
