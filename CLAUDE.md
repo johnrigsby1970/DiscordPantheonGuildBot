@@ -1,7 +1,7 @@
 ﻿# CLAUDE.md — DiscordPantheonGuildBot
 
 ## Stack & Build
-- C# / .NET console application using **Discord.Net** for slash/prefix commands and **SQLite** (Dapper / `Microsoft.Data.Sqlite`) for persistence.
+- C# / .NET console application using **DSharpPlus** (v5 nightly) for prefix (text) commands and **SQLite** (plain `Microsoft.Data.Sqlite`, no ORM) for persistence.
 - Build check after any edit: `dotnet build`
 - Do not add NuGet packages or swap libraries without asking. Any new dependency must use a permissive license (MIT, Apache 2.0, BSD-3-Clause).
 
