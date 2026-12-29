@@ -6,107 +6,132 @@ namespace DiscordPantheonGuildBot.Data;
 
 public class DatabaseService {
     private readonly string _connectionString;
+    private static readonly SemaphoreSlim _initLock = new(1, 1);
+    private static bool _isInitialized = false;
 
     public DatabaseService(string dbPath = "guildbot.db") {
-        _connectionString = $"Data Source={dbPath}";
+        // WAL mode enables concurrent readers while writing
+        // Busy Timeout gives writers time to release locks under concurrent load
+        var builder = new SqliteConnectionStringBuilder {
+            DataSource = dbPath,
+            Mode = SqliteOpenMode.ReadWriteCreate,
+            Cache = SqliteCacheMode.Shared,
+            Pooling = true,
+            DefaultTimeout = 5, // Wait up to 5 seconds if locked
+            ForeignKeys = true   // Ensure cascading deletes function
+        };
+
+        _connectionString = builder.ConnectionString;
         InitializeDatabase();
     }
 
     private void InitializeDatabase() {
-        // Delete the current database and start over if migration code is necessary.
-        // Since we are changing core schemas significantly, we'll just drop all tables if a new required table is missing.
-        using (var connection = new SqliteConnection(_connectionString)) {
+        if (_isInitialized) return;
+
+        _initLock.Wait();
+        try {
+            if (_isInitialized) return;
+
+            using var connection = new SqliteConnection(_connectionString);
             connection.Open();
-            var checkCommand = connection.CreateCommand();
-            checkCommand.CommandText = "SELECT name FROM sqlite_master WHERE type='table' AND name='Games';";
-            var result = checkCommand.ExecuteScalar();
-            if (result == null) {
-                // Games table doesn't exist, start over
-                var dropCommand = connection.CreateCommand();
-                dropCommand.CommandText = @"
-                    DROP TABLE IF EXISTS AttendanceRecords;
-                    DROP TABLE IF EXISTS AttendanceSessions;
-                    DROP TABLE IF EXISTS RoleMappings;
-                    DROP TABLE IF EXISTS AllowedClasses;
-                    DROP TABLE IF EXISTS UserStatuses;
-                    DROP TABLE IF EXISTS Characters;
-                ";
-                dropCommand.ExecuteNonQuery();
+
+            // Set journal mode to WAL once at startup
+            using (var walCmd = connection.CreateCommand()) {
+                walCmd.CommandText = "PRAGMA journal_mode=WAL;";
+                walCmd.ExecuteNonQuery();
             }
+
+            using (var checkCommand = connection.CreateCommand()) {
+                checkCommand.CommandText = "SELECT name FROM sqlite_master WHERE type='table' AND name='Games';";
+                var result = checkCommand.ExecuteScalar();
+                if (result == null) {
+                    using var dropCommand = connection.CreateCommand();
+                    dropCommand.CommandText = @"
+                        DROP TABLE IF EXISTS AttendanceRecords;
+                        DROP TABLE IF EXISTS AttendanceSessions;
+                        DROP TABLE IF EXISTS RoleMappings;
+                        DROP TABLE IF EXISTS AllowedClasses;
+                        DROP TABLE IF EXISTS UserStatuses;
+                        DROP TABLE IF EXISTS Characters;
+                    ";
+                    dropCommand.ExecuteNonQuery();
+                }
+            }
+
+            using var command = connection.CreateCommand();
+            command.CommandText = @"
+                CREATE TABLE IF NOT EXISTS Games (
+                    Id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    GuildId UNSIGNED BIG INT NOT NULL,
+                    Name TEXT NOT NULL,
+                    Description TEXT,
+                    WelcomeMessage TEXT,
+                    UNIQUE(GuildId, Name)
+                );
+
+                CREATE TABLE IF NOT EXISTS ChannelGameMappings (
+                    ChannelId UNSIGNED BIG INT PRIMARY KEY,
+                    GameId INTEGER NOT NULL,
+                    FOREIGN KEY(GameId) REFERENCES Games(Id) ON DELETE CASCADE
+                );
+
+                CREATE TABLE IF NOT EXISTS Characters (
+                    Id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    GuildId UNSIGNED BIG INT NOT NULL,
+                    GameId INTEGER NOT NULL,
+                    UserId UNSIGNED BIG INT NOT NULL,
+                    CharacterName TEXT NOT NULL,
+                    Class TEXT,
+                    Level INTEGER NOT NULL,
+                    UNIQUE(GameId, UserId, CharacterName),
+                    FOREIGN KEY(GameId) REFERENCES Games(Id) ON DELETE CASCADE
+                );
+
+                CREATE TABLE IF NOT EXISTS UserStatuses (
+                    Id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    GuildId UNSIGNED BIG INT NOT NULL,
+                    UserId UNSIGNED BIG INT NOT NULL,
+                    Status TEXT NOT NULL,
+                    UNIQUE(GuildId, UserId)
+                );
+
+                CREATE TABLE IF NOT EXISTS AllowedClasses (
+                    GameId INTEGER NOT NULL,
+                    ClassName TEXT NOT NULL,
+                    PRIMARY KEY(GameId, ClassName),
+                    FOREIGN KEY(GameId) REFERENCES Games(Id) ON DELETE CASCADE
+                );
+
+                CREATE TABLE IF NOT EXISTS RoleMappings (
+                    GameId INTEGER NOT NULL,
+                    RoleId UNSIGNED BIG INT NOT NULL,
+                    Status TEXT NOT NULL,
+                    PRIMARY KEY(GameId, RoleId),
+                    FOREIGN KEY(GameId) REFERENCES Games(Id) ON DELETE CASCADE
+                );
+
+                CREATE TABLE IF NOT EXISTS AttendanceSessions (
+                    Id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    GameId INTEGER NOT NULL,
+                    SessionName TEXT NOT NULL,
+                    Timestamp DATETIME DEFAULT CURRENT_TIMESTAMP,
+                    UNIQUE(GameId, SessionName),
+                    FOREIGN KEY(GameId) REFERENCES Games(Id) ON DELETE CASCADE
+                );
+
+                CREATE TABLE IF NOT EXISTS AttendanceRecords (
+                    SessionId INTEGER NOT NULL,
+                    UserId UNSIGNED BIG INT NOT NULL,
+                    FOREIGN KEY(SessionId) REFERENCES AttendanceSessions(Id) ON DELETE CASCADE,
+                    PRIMARY KEY(SessionId, UserId)
+                );
+            ";
+            command.ExecuteNonQuery();
+            _isInitialized = true;
         }
-
-        using var connection2 = new SqliteConnection(_connectionString);
-        connection2.Open();
-
-        var command = connection2.CreateCommand();
-        command.CommandText = @"
-            CREATE TABLE IF NOT EXISTS Games (
-                Id INTEGER PRIMARY KEY AUTOINCREMENT,
-                GuildId UNSIGNED BIG INT NOT NULL,
-                Name TEXT NOT NULL,
-                Description TEXT,
-                WelcomeMessage TEXT,
-                UNIQUE(GuildId, Name)
-            );
-
-            CREATE TABLE IF NOT EXISTS ChannelGameMappings (
-                ChannelId UNSIGNED BIG INT PRIMARY KEY,
-                GameId INTEGER NOT NULL,
-                FOREIGN KEY(GameId) REFERENCES Games(Id) ON DELETE CASCADE
-            );
-
-            CREATE TABLE IF NOT EXISTS Characters (
-                Id INTEGER PRIMARY KEY AUTOINCREMENT,
-                GuildId UNSIGNED BIG INT NOT NULL,
-                GameId INTEGER NOT NULL,
-                UserId UNSIGNED BIG INT NOT NULL,
-                CharacterName TEXT NOT NULL,
-                Class TEXT,
-                Level INTEGER NOT NULL,
-                UNIQUE(GameId, UserId, CharacterName),
-                FOREIGN KEY(GameId) REFERENCES Games(Id) ON DELETE CASCADE
-            );
-
-            CREATE TABLE IF NOT EXISTS UserStatuses (
-                Id INTEGER PRIMARY KEY AUTOINCREMENT,
-                GuildId UNSIGNED BIG INT NOT NULL,
-                UserId UNSIGNED BIG INT NOT NULL,
-                Status TEXT NOT NULL,
-                UNIQUE(GuildId, UserId)
-            );
-
-            CREATE TABLE IF NOT EXISTS AllowedClasses (
-                GameId INTEGER NOT NULL,
-                ClassName TEXT NOT NULL,
-                PRIMARY KEY(GameId, ClassName),
-                FOREIGN KEY(GameId) REFERENCES Games(Id) ON DELETE CASCADE
-            );
-
-            CREATE TABLE IF NOT EXISTS RoleMappings (
-                GameId INTEGER NOT NULL,
-                RoleId UNSIGNED BIG INT NOT NULL,
-                Status TEXT NOT NULL,
-                PRIMARY KEY(GameId, RoleId),
-                FOREIGN KEY(GameId) REFERENCES Games(Id) ON DELETE CASCADE
-            );
-
-            CREATE TABLE IF NOT EXISTS AttendanceSessions (
-                Id INTEGER PRIMARY KEY AUTOINCREMENT,
-                GameId INTEGER NOT NULL,
-                SessionName TEXT NOT NULL,
-                Timestamp DATETIME DEFAULT CURRENT_TIMESTAMP,
-                UNIQUE(GameId, SessionName),
-                FOREIGN KEY(GameId) REFERENCES Games(Id) ON DELETE CASCADE
-            );
-
-            CREATE TABLE IF NOT EXISTS AttendanceRecords (
-                SessionId INTEGER NOT NULL,
-                UserId UNSIGNED BIG INT NOT NULL,
-                FOREIGN KEY(SessionId) REFERENCES AttendanceSessions(Id) ON DELETE CASCADE,
-                PRIMARY KEY(SessionId, UserId)
-            );
-        ";
-        command.ExecuteNonQuery();
+        finally {
+            _initLock.Release();
+        }
     }
 
     private readonly string[] _defaultClasses = {
@@ -266,7 +291,7 @@ public class DatabaseService {
             AddNameCollation(connection);
 
             var command = connection.CreateCommand();
-
+            // Optimized into a single atomic Upsert call
             // COALESCE keeps the current 'Class' column value if $class is NULL
             command.CommandText = $@"
         UPDATE Characters 
@@ -274,6 +299,13 @@ public class DatabaseService {
             Level = $level 
         WHERE GuildId = $guildId AND Id = ({UserCharacterIdByName});
         ";
+            command.CommandText = @"
+                INSERT INTO Characters (GuildId, GameId, UserId, CharacterName, Class, Level)
+                VALUES ($guildId, $gameId, $userId, $characterName, $class, $level)
+                ON CONFLICT(GameId, UserId, CharacterName) DO UPDATE SET
+                    Class = COALESCE(excluded.Class, Characters.Class),
+                    Level = excluded.Level;
+            ";
 
             command.Parameters.AddWithValue("$guildId", character.GuildId);
             command.Parameters.AddWithValue("$gameId", character.GameId);
@@ -548,8 +580,9 @@ public class DatabaseService {
         using var transaction = connection.BeginTransaction();
         try {
             var command = connection.CreateCommand();
+            command.Transaction = transaction;
             command.CommandText = @"
-            SELECT Id FROM AttendanceSessions WHERE GameId = $gameId AND SessionName = $sessionName;";
+                SELECT Id FROM AttendanceSessions WHERE GameId = $gameId AND SessionName = $sessionName;";
 
             command.Parameters.AddWithValue("$gameId", gameId);
             command.Parameters.AddWithValue("$sessionName", sessionName);
@@ -582,8 +615,9 @@ public class DatabaseService {
         using var transaction = connection.BeginTransaction();
         try {
             var command = connection.CreateCommand();
+            command.Transaction = transaction;
             command.CommandText = @"
-            SELECT Id FROM AttendanceSessions WHERE GameId = $gameId AND SessionName = $sessionName;";
+                SELECT Id FROM AttendanceSessions WHERE GameId = $gameId AND SessionName = $sessionName;";
 
             command.Parameters.AddWithValue("$gameId", gameId);
             command.Parameters.AddWithValue("$sessionName", sessionName);
@@ -685,7 +719,7 @@ public class DatabaseService {
         await connection.OpenAsync();
 
         var command = connection.CreateCommand();
-        command.CommandText = "Update Games SET name=$name WHERE Id=$gameId;";
+        command.CommandText = "UPDATE Games SET name=$name WHERE Id=$gameId;";
         command.Parameters.AddWithValue("$gameId", gameId);
         command.Parameters.AddWithValue("$name", name);
 
@@ -810,7 +844,6 @@ public class DatabaseService {
         await connection.OpenAsync();
 
         var command = connection.CreateCommand();
-
         command.CommandText = "INSERT INTO ChannelGameMappings (ChannelId, GameId) VALUES ($channelId, $gameId);";
         command.Parameters.AddWithValue("$channelId", channelId);
         command.Parameters.AddWithValue("$gameId", gameId);
@@ -850,10 +883,7 @@ public class DatabaseService {
         try {
             using var connection = new SqliteConnection(_connectionString);
             await connection.OpenAsync();
-            if (connection.State == ConnectionState.Open) {
-                return true;
-            }
-            return false;
+            return connection.State == ConnectionState.Open;
         }
         catch (Exception) {
             return false;
