@@ -3,8 +3,8 @@ using DiscordPantheonGuildBot.Models;
 namespace DiscordPantheonGuildBot.Commands;
 
 // Splits characters into groups. In order of importance: everyone earns XP, nobody is left on their own, premades stay
-// together, group sizes are even, each group has a tank and a healer, then crowd control, then roles and average
-// levels are even across groups.
+// together, group sizes are even, each group has a tank and a healer, then crowd control, then total
+// damage is even across groups so they can compete for kills, then roles are even.
 public static class GroupBuilder {
     private const int Steps = 30000;
     private const int Restarts = 3;
@@ -34,7 +34,7 @@ public static class GroupBuilder {
             var current = (int[])start.Clone();
             var cost = Cost(players, current, groupCount, premadeOf);
             for (var step = 0; step < Steps; step++) {
-                var temperature = startTemperature * Math.Pow(0.3 / startTemperature, (double)step / Steps);
+                var temperature = startTemperature * Math.Pow(0.01 / startTemperature, (double)step / Steps);
                 int a = random.Next(players.Count), b = random.Next(players.Count);
                 current.CopyTo(previous, 0);
                 if (premadeOf[a] >= 0 && random.Next(3) > 0) {
@@ -91,6 +91,10 @@ public static class GroupBuilder {
         }
     }
 
+    public static double Damage(IEnumerable<Character> group) {
+        return group.Sum(c => GroupRules.DamageOf(c.Class, c.Level));
+    }
+
     public static bool CanEarnXp(IReadOnlyCollection<Character> group) {
         return group.Min(c => c.Level) >= GroupRules.MinLevelFor(group.Max(c => c.Level));
     }
@@ -115,12 +119,12 @@ public static class GroupBuilder {
     // Lower is better. The gaps between the weights keep the priorities in order.
     public static double Cost(List<Character> players, int[] groups, int groupCount, int[] premadeOf) {
         Span<int> size = stackalloc int[groupCount];
-        Span<int> total = stackalloc int[groupCount];
+        Span<double> damage = stackalloc double[groupCount];
         Span<int> highest = stackalloc int[groupCount];
         Span<int> control = stackalloc int[groupCount];
         Span<int> roles = stackalloc int[groupCount * 4];
         size.Clear();
-        total.Clear();
+        damage.Clear();
         highest.Clear();
         control.Clear();
         roles.Clear();
@@ -128,7 +132,7 @@ public static class GroupBuilder {
         for (var i = 0; i < players.Count; i++) {
             var g = groups[i];
             size[g]++;
-            total[g] += players[i].Level;
+            damage[g] += GroupRules.DamageOf(players[i].Class, players[i].Level);
             highest[g] = Math.Max(highest[g], players[i].Level);
             roles[g * 4 + (int)GroupRules.RoleOf(players[i].Class)]++;
             if (GroupRules.HasControl(players[i].Class)) control[g]++;
@@ -153,21 +157,26 @@ public static class GroupBuilder {
             cost += (members - largest) * 50_000;
         }
 
+        double most = 0, least = double.MaxValue, differences = 0;
+        var pairs = 0;
         for (var g = 0; g < groupCount; g++) {
             if (size[g] == 0) continue;
+            most = Math.Max(most, damage[g]);
+            least = Math.Min(least, damage[g]);
             cost += Math.Max(0, size[g] - GroupRules.MaxGroupSize) * 100_000_000.0 + size[g] * size[g] * 1000;
             if (size[g] == 1) cost += 60_000;
             if (roles[g * 4 + (int)GroupRole.Tank] == 0) cost += 100;
             if (roles[g * 4 + (int)GroupRole.Healer] == 0) cost += 100;
             if (control[g] == 0) cost += 40;
-            for (var r = 0; r < 4; r++) cost += roles[g * 4 + r] * roles[g * 4 + r] * 4;
+            for (var r = 0; r < 4; r++) cost += roles[g * 4 + r] * roles[g * 4 + r] * 0.5;
             for (var other = 0; other < g; other++) {
-                if (size[other] > 0) {
-                    cost += Math.Abs((double)total[g] / size[g] - (double)total[other] / size[other]);
-                }
+                if (size[other] == 0) continue;
+                differences += Math.Abs(damage[g] - damage[other]);
+                pairs++;
             }
         }
 
-        return cost;
+        // Mostly the gap between the strongest and weakest group, kept small enough not to outweigh a missing role
+        return pairs == 0 ? cost : cost + (most - least) * 0.1 + differences / pairs * 0.05;
     }
 }

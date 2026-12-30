@@ -23,6 +23,17 @@ public static class GroupRules {
         return RoleOf(@class) == GroupRole.Control || "Inquisitor".Equals(@class, StringComparison.OrdinalIgnoreCase);
     }
 
+    // A rough estimate of how much damage a character does, because the group that does the most gets credit for a kill.
+    // The share for each role is a guess to adjust after seeing real raids.
+    public static double DamageOf(string? @class, int level) {
+        return level * RoleOf(@class) switch {
+            GroupRole.Tank => 0.5,
+            GroupRole.Control => 0.4,
+            GroupRole.Healer => 0.2,
+            _ => 1.0
+        };
+    }
+
     // The lowest level that still earns XP: within 5 levels up to 15, then at least two-thirds, rounded up
     public static int MinLevelFor(int highestLevel) {
         return highestLevel <= 15 ? highestLevel - 5 : (2 * highestLevel + 2) / 3;

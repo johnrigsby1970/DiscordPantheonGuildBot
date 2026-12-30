@@ -559,8 +559,10 @@ public class GuildCommands {
         var alone = results.Where(g => g.Count == 1).Select(g => g[0]).ToList();
 
         notes.AddRange(premades.Select(premade => GroupFormatter.DescribePremade(premade, groups)));
-        if (groups.Count > 1 && groups[0].Average(c => c.Level) - groups[^1].Average(c => c.Level) > 5) {
-            notes.Add("The groups are at different levels, so they won't be evenly matched.");
+        var damage = groups.Select(GroupBuilder.Damage).ToList();
+        if (groups.Count > 1 && damage.Max() > damage.Min() * 1.2) {
+            int strongest = damage.IndexOf(damage.Max()), weakest = damage.IndexOf(damage.Min());
+            notes.Add($"Not an even match for kills: Group {strongest + 1} has estimated damage {damage[strongest]:0} and Group {weakest + 1} has {damage[weakest]:0}.");
         }
 
         var embed = new DiscordEmbedBuilder()
@@ -571,7 +573,7 @@ public class GuildCommands {
 
         var roster = await Database.GetRoster(game.Id);
         for (var i = 0; i < groups.Count; i++) {
-            embed.AddField($"Group {i + 1} (average level {groups[i].Average(c => c.Level):0})",
+            embed.AddField($"Group {i + 1} (average level {groups[i].Average(c => c.Level):0}, damage {damage[i]:0})",
                 Shorten(GroupFormatter.Describe(groups[i], roster), 1024));
         }
 

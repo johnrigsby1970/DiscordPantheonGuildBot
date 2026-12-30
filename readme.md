@@ -79,7 +79,8 @@ When goals conflict, the higher one wins:
 4. Group sizes are even: 14 people become 5/5/4, not 6/6/2.
 5. Every group has a tank and a healer.
 6. Every group has crowd control.
-7. Groups are evenly matched, with similar roles and average levels, so they compete fairly.
+7. Groups have similar total damage, because the group that does the most damage gets credit for a kill. A smaller group gets stronger damage dealers where possible.
+8. Tanks, healers, crowd control and damage are spread evenly.
 
 **XP rule (Monsters & Memories, used for every game for now)**
 - Highest member is 15 or lower: everyone must be within 5 levels of them.
@@ -91,7 +92,11 @@ When goals conflict, the higher one wins:
 - Crowd control: Enchanter, Bard (Inquisitor counts here too)
 - Damage: everyone else
 
-The group size, XP rule and class roles are in `Commands/GroupRules.cs`.
+**Damage score**
+
+Each group shows an estimated damage score: the sum of each member's level times a share for their role. Damage counts fully, tanks 50%, crowd control 40% and healers 20%. These shares are estimates, so adjust them if groups turn out lopsided. The bot says so when the strongest group is more than 20% ahead of the weakest.
+
+The group size, XP rule, class roles and damage shares are in `Commands/GroupRules.cs`.
 
 #### What it reports
 - Groups missing a tank, healer or crowd control, and anyone in the group who could switch to another of their characters to fill the gap.
