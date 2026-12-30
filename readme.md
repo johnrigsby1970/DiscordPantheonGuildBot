@@ -39,6 +39,15 @@ A comprehensive Discord bot designed for multi-game guild management, character 
 
 The bot uses a SQLite database (`guildbot.db` by default) to store all data. Configuration is handled through `config.json` for basic bot settings and in-game commands for guild-specific settings. You would give rights to the bot in your DISCORD server, potentially to specific channels, but when the bot is called, it expects an assignment of one game to one channel for some most methods, outside of the configuration and setup of games and channels. 
 
+### Backups
+Each time the bot starts, it backs up the database to `%LOCALAPPDATA%\DiscordPantheonGuildBot\backups\<date>\guildbot_<time>.db`, outside the project so cleaning the build can't delete it. The folder belongs to the account the bot runs under, and the bot prints the full path when it starts. It keeps at least the newest five backups and everything from the last seven days, and deletes the rest. A database with no games isn't backed up.
+
+To restore one:
+1. Stop the bot.
+2. Delete `guildbot.db-wal` and `guildbot.db-shm` if they exist. Leaving them can overwrite the restored data.
+3. Copy the backup over `guildbot.db`, keeping the name `guildbot.db`.
+4. Start the bot.
+
 ## Command Reference
 
 ### Guild Commands

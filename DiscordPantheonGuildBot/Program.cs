@@ -37,6 +37,9 @@ internal class Program {
             return;
         }
         
+        // Before DatabaseService opens it, because that can change the tables
+        DatabaseBackup.Run(DatabaseService.DefaultPath);
+
         var builder = DiscordClientBuilder.CreateDefault(settingsReader.Token, DiscordIntents.AllUnprivileged 
                                                                                | DiscordIntents.GuildMembers 
                                                                                | DiscordIntents.MessageContents 

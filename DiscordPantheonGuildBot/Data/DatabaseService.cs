@@ -5,11 +5,12 @@ using DiscordPantheonGuildBot.Models;
 namespace DiscordPantheonGuildBot.Data;
 
 public class DatabaseService {
+    public const string DefaultPath = "guildbot.db";
     private readonly string _connectionString;
     private static readonly SemaphoreSlim _initLock = new(1, 1);
     private static bool _isInitialized = false;
 
-    public DatabaseService(string dbPath = "guildbot.db") {
+    public DatabaseService(string dbPath = DefaultPath) {
         // WAL mode enables concurrent readers while writing. Do not add Cache=Shared: its table locks block those readers
         // Busy Timeout gives writers time to release locks under concurrent load
         var builder = new SqliteConnectionStringBuilder {
