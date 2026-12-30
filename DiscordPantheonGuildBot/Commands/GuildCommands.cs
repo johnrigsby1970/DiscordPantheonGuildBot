@@ -491,7 +491,8 @@ public class GuildCommands {
     private record GroupsResult(DiscordEmbed? Embed, string? Problem, List<Character> Characters, List<string> LeftOut);
 
     // Lets the person who made the groups reply with "Kish + Synn" to keep people together, "- Kish" to take someone
-    // out of their premade, or "Delibree (Cleric 44)" to add or correct someone. Replies add up.
+    // out of their premade, "Delibree (Cleric 44)" to add or correct someone, or
+    // "rebuild" to use the latest roster. Replies add up.
     private async Task UpdateGroupsFromReplies(InteractivityExtension interactivity, DiscordMessage message,
         ulong channelId, ulong userId, Game game, string names, List<Character> characters) {
         var key = (channelId, userId);
@@ -506,7 +507,9 @@ public class GuildCommands {
                     TimeSpan.FromMinutes(GroupsReplyMinutes));
                 if (reply.TimedOut || LatestGroups.GetValueOrDefault(key) != message.Id) return;
 
-                var result = await CreateGroups(game, $"{names},{reply.Result.Content}");
+                // The roster is looked up every time, so a rebuild needs no changes to the request
+                var change = GroupRequest.IsRebuild(reply.Result.Content) ? "" : reply.Result.Content;
+                var result = await CreateGroups(game, $"{names},{change}");
                 if (result.Embed is null) {
                     // Leave the groups as they were
                     ShowGroupsProblem(message, result.Problem!).Forget();
@@ -514,7 +517,7 @@ public class GuildCommands {
                 else {
                     await message.ModifyAsync(new DiscordMessageBuilder().AddEmbed(result.Embed));
                     // Forget names that couldn't be used, so a typo isn't reported again after the next reply
-                    names = $"{names},{GroupRequest.Without(reply.Result.Content, result.LeftOut)}";
+                    names = $"{names},{GroupRequest.Without(change, result.LeftOut)}";
                     characters = result.Characters;
                 }
 
@@ -568,7 +571,7 @@ public class GuildCommands {
         var embed = new DiscordEmbedBuilder()
             .WithTitle($"Groups for {game.Name}")
             .WithColor(DiscordColor.CornflowerBlue)
-            .WithFooter($"To adjust, reply within {GroupsReplyMinutes} minutes. Keep together: Kish + Synn. Undo: - Kish");
+            .WithFooter($"To adjust, reply within {GroupsReplyMinutes} minutes. Keep together: Kish + Synn. Undo: - Kish. Use the latest roster: rebuild");
         if (notes.Count > 0) embed.WithDescription(Shorten(string.Join("\n", notes), 900));
 
         var roster = await Database.GetRoster(game.Id);

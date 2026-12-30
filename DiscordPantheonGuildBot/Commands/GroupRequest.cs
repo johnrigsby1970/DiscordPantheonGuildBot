@@ -18,9 +18,16 @@ public static class GroupRequest {
         }).Where(e => e.Names.Count > 0).ToList();
     }
 
+    // "rebuild" makes the groups again with the latest classes and levels from the roster
+    public static bool IsRebuild(string content) {
+        return content.Trim().Equals("rebuild", StringComparison.OrdinalIgnoreCase);
+    }
+
     // Whether a chat message is meant to change the groups. Ordinary chat, like "need 2+ healers", is left alone.
     public static bool IsReply(string content, List<Character> listed, List<Character> roster,
         List<string> allowedClasses) {
+        if (IsRebuild(content)) return true;
+
         var entries = Parse(content);
         if (entries.Count == 0) return false;
         if (entries[0].Separate) return entries[0].Names.All(n => IsIn(listed, n));

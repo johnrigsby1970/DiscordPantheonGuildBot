@@ -68,6 +68,7 @@ Whoever ran the command can reply in the channel within 5 minutes, without the `
 - `Kish + Synn` keeps them together.
 - `- Kish` takes Kish out of their premade, but not out of the raid.
 - `Delibree (Cleric 44)` adds or corrects someone.
+- `rebuild` makes the groups again with the latest classes and levels from the roster. Anyone given a class or level in the command or a reply keeps what was given.
 
 Replies add up, and each one restarts the 5 minutes. Wait for the post to update before sending another. To remove someone from the raid, run `!groups` again without them.
 
