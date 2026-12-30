@@ -60,7 +60,7 @@ public class HelpModule
                         break;
                     default:
                         embed.WithTitle($"Help: {command.Name}")
-                            .WithDescription(command.Description);
+                            .WithDescription(command.Description ?? "No description provided.");
                         break;
                 }
 
