@@ -49,10 +49,56 @@ The bot uses a SQLite database (`guildbot.db` by default) to store all data. Con
 - `!list` - List characters for Discord member.
 - `!setroster` - An officer level command to update a pinned roster message and associated attachments.
 - `!showroster` - Display the guild roster.
-- `!groups <name>, <name>, ...` - Split a list of characters into balanced groups of up to 6 that can all earn XP together. Join names with `+` to keep them together, e.g. `!groups Kish + Synn, Borin, Fenn`, or reply with `Kish + Synn` within 5 minutes of the groups being posted. Replies add up. Add someone who isn't on the roster, or override their roster class and level, with `Delibree (Cleric 44)`; this is not saved. In a reply, `- Kish` takes someone out of their premade. Allowed for officers, raid leaders and leaders.
+- `!groups <name>, <name>, ...` - Split a list of characters into balanced groups. Allowed for officers, raid leaders and leaders. See [Group Builder](#group-builder).
 - `!promote <member> <role>` - Promote a Discord member within the guild to a specified level, member, officer, leader.
 - `!removeeuser <member>` - a leader level command to remove all characters for a Discord member.
 - `!cleanroster <member>` - a leader level command to remove all characters that are not owned by a current Discord member.
+
+### Group Builder
+`!groups` splits a list of characters into balanced groups of up to 6 where everyone can earn XP. It looks up class and level from the roster. Officers, raid leaders and leaders can use it.
+
+#### The command
+- `!groups Kish, Synn, Borin, Elra, Mira` - Separate names with commas, up to 60. `!group` works too.
+- `!groups Kish + Synn, Borin, Elra + Mira` - Join names with `+` to keep people together.
+- `!groups Delibree (Cleric 44) + Synn, Borin, Kish` - Add a pug, or someone not on the roster, with class and level. This also overrides an out-of-date roster entry, like `Kish (47)`. It only counts for these groups and isn't saved.
+- If two players have the same character name, add class and level: `Synn Cleric 45`.
+
+#### Adjusting the groups
+Whoever ran the command can reply in the channel within 5 minutes, without the `!`. The bot updates the same post.
+- `Kish + Synn` keeps them together.
+- `- Kish` takes Kish out of their premade, but not out of the raid.
+- `Delibree (Cleric 44)` adds or corrects someone.
+
+Replies add up, and each one restarts the 5 minutes. Wait for the post to update before sending another. To remove someone from the raid, run `!groups` again without them.
+
+#### How it decides
+When goals conflict, the higher one wins:
+1. Everyone earns XP.
+2. Nobody is left alone, if it can be avoided.
+3. Premades stay together.
+4. Group sizes are even: 14 people become 5/5/4, not 6/6/2.
+5. Every group has a tank and a healer.
+6. Every group has crowd control.
+7. Groups are evenly matched, with similar roles and average levels, so they compete fairly.
+
+**XP rule (Monsters & Memories, used for every game for now)**
+- Highest member is 15 or lower: everyone must be within 5 levels of them.
+- Highest member is above 15: everyone must be at least two-thirds of their level, rounded up. A 20 can group with 14+, a 30 with 20+, and a 47 with 32+.
+
+**Class roles**
+- Tank: Fighter, Paladin, Shadow Knight, Inquisitor, Warrior, Dire Lord
+- Healer: Cleric, Druid, Shaman
+- Crowd control: Enchanter, Bard (Inquisitor counts here too)
+- Damage: everyone else
+
+The group size, XP rule and class roles are in `Commands/GroupRules.cs`.
+
+#### What it reports
+- Groups missing a tank, healer or crowd control, and anyone in the group who could switch to another of their characters to fill the gap.
+- Anyone left out, and why.
+- Premades it had to split.
+
+It only knows class and level, not gear or skill, so treat the result as a strong first draft. Each list can have one character per player, and the groups are only as good as the levels on the roster.
 
 ### Game Management
 - `!game create <name>` - Create a new game entry.
