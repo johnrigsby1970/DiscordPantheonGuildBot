@@ -267,9 +267,15 @@ public class DatabaseService {
         return mappings;
     }
 
-    // SQLite's built-in NOCASE only folds A-Z, so register a collation that handles names like "Élan" too
+    // SQLite's built-in NOCASE only folds A-Z, so register a collation that handles names like "Élan" too.
+    // Phones often type curly apostrophes, so those match straight ones.
     private static void AddNameCollation(SqliteConnection connection) {
-        connection.CreateCollation("NAME_NOCASE", (x, y) => string.Compare(x, y, StringComparison.OrdinalIgnoreCase));
+        connection.CreateCollation("NAME_NOCASE", (x, y) => string.Compare(
+            StraightenApostrophes(x), StraightenApostrophes(y), StringComparison.OrdinalIgnoreCase));
+    }
+
+    private static string StraightenApostrophes(string name) {
+        return name.Replace('’', '\'').Replace('‘', '\'');
     }
 
     // Selects one of a user's characters by name, ignoring case. Older data may contain names that differ only by

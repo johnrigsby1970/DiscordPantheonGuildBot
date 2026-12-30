@@ -199,42 +199,8 @@ public class GuildCommands {
             var (hasGame, game) = await EnsureGame(ctx);
             if (!hasGame) return;
 
-            int? level = null;
-            string? @class = null;
-
-            var parts = args.Split(' ', StringSplitOptions.RemoveEmptyEntries).ToList();
-            if (int.TryParse(parts.Last(), out _)) {
-                level = int.Parse(parts.Last());
-                parts.RemoveAt(parts.Count - 1);
-            }
-
-            args = string.Join(' ', parts);
-            string nameArgs = args;
-
             var allowedClasses = await Database.GetAllowedClasses(game!.Id);
-            allowedClasses = allowedClasses.OrderByDescending(c => c.Length).ToList();
-
-            foreach (var allowedClass in allowedClasses) {
-                if (args.EndsWith(allowedClass, StringComparison.OrdinalIgnoreCase)) {
-                    @class = allowedClass;
-                    // Ensure there's a space before the class name or it's the start of the string
-                    int index = args.LastIndexOf(allowedClass, StringComparison.OrdinalIgnoreCase);
-                    if (index == 0 || args[index - 1] == ' ') {
-                        nameArgs = args.Substring(0, index).Trim();
-                        break;
-                    }
-
-                    @class = null; // Reset if it was a false match
-                }
-            }
-
-            var name = nameArgs.Trim();
-
-            // If @class is a number, it means the class was omitted and the number is the level
-            if (!string.IsNullOrEmpty(@class) && int.TryParse(@class, out int parsedLevel)) {
-                level = parsedLevel;
-                @class = null;
-            }
+            var (name, @class, level) = CharacterArgs.Parse(args, allowedClasses);
 
             // if (!string.IsNullOrEmpty(@class)) {
             //     var allowedClasses = await Database.GetAllowedClasses(game.Id);
@@ -260,6 +226,29 @@ public class GuildCommands {
             // No existing character to update means we are adding one for the caller
             if (target is null && !await IsAuthorized(ctx, "member", game.Id)) {
                 await ctx.TimedMessageAsync("You must be a member to add characters.");
+                return;
+            }
+
+            // Characters that already have an unusual name can still be updated
+            if (target is null && !CharacterArgs.IsValidName(name)) {
+                ctx.TimedMessageAsync(
+                    $"'{name}' is not a valid character name. Names can only contain letters, spaces, apostrophes and hyphens. Expected: `<name> [class] [level]` (e.g., `!add Kish Paladin 45`)",
+                    Constants.LongResponseDelay).Forget();
+                return;
+            }
+
+            if (level <= 0) {
+                ctx.TimedMessageAsync("Invalid level. Level must be a positive number.",
+                    Constants.LongResponseDelay).Forget();
+                return;
+            }
+
+            // Out of order, e.g. "Paladin Kish 45"
+            if (target is null && @class is null && allowedClasses.Any(c =>
+                    name.StartsWith(c + " ", StringComparison.OrdinalIgnoreCase))) {
+                ctx.TimedMessageAsync(
+                    $"'{name}' starts with a class. Put the name first: `<name> [class] [level]` (e.g., `!add Kish Paladin 45`)",
+                    Constants.LongResponseDelay).Forget();
                 return;
             }
 
@@ -514,6 +503,7 @@ public class GuildCommands {
                 await response.Result.DeleteAsync();
             }
             else {
+                name = string.Join(' ', CharacterArgs.SplitWords(name));
                 // Create a builder to specify mentions
                 var builder = new DiscordMessageBuilder()
                     .WithContent(
