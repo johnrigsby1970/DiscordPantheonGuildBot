@@ -7,6 +7,7 @@ using DiscordPantheonGuildBot.Data;
 using DiscordPantheonGuildBot.Models;
 using DSharpPlus.Commands.ArgumentModifiers;
 using DSharpPlus.Commands.Processors.TextCommands;
+using DSharpPlus.Commands.Trees.Metadata;
 using DSharpPlus.Interactivity;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -442,9 +443,10 @@ public class GuildCommands {
 
     // !groups Kish + Synn, Borin, Great Name
     [Command("groups")]
+    [TextAlias("group")]
     [Description("Makes balanced groups. Officers and raid leaders. Ex. !groups Kish + Synn, Borin (+ keeps together)")]
     public async Task BuildGroups(CommandContext ctx,
-        [Description("Character names separated by commas. Join names with + to keep them together.")] [RemainingText]
+        [Description("Character names separated by commas. Join names with + to keep them together. For someone not on the roster: Delibree (Cleric 44)")] [RemainingText]
         string names) {
         try {
             var (hasGame, game) = await EnsureGame(ctx);
@@ -455,19 +457,20 @@ public class GuildCommands {
                 return;
             }
 
-            var (embed, problem) = await CreateGroups(game, names);
-            if (embed is null) {
-                ctx.TimedMessageAsync(problem!, Constants.ListResponseDelay).Forget();
+            var result = await CreateGroups(game, names);
+            if (result.Embed is null) {
+                ctx.TimedMessageAsync(result.Problem!, Constants.ListResponseDelay).Forget();
                 return;
             }
 
             // Not a timed message: the raid needs the list to stay
-            await ctx.SafeRespondAsync(new DiscordMessageBuilder().AddEmbed(embed));
+            await ctx.SafeRespondAsync(new DiscordMessageBuilder().AddEmbed(result.Embed));
             var message = await ctx.GetResponseAsync();
             if (message is null) return;
 
             var interactivity = ctx.Client.ServiceProvider.GetRequiredService<InteractivityExtension>();
-            UpdateGroupsFromReplies(interactivity, message, ctx.Channel.Id, ctx.User.Id, game, names).Forget();
+            UpdateGroupsFromReplies(interactivity, message, ctx.Channel.Id, ctx.User.Id, game, names,
+                result.Characters).Forget();
         }
         catch (Exception ex) {
             Logger.LogError(ex, "Error BuildGroups.");
@@ -485,24 +488,36 @@ public class GuildCommands {
     // The latest groups message for each channel and user, so replies only change that one
     private static readonly ConcurrentDictionary<(ulong, ulong), ulong> LatestGroups = new();
 
-    // Lets the person who made the groups reply with "Kish + Synn, Elra + Mira" to keep people together.
-    // Each reply replaces the previous premades.
+    private record GroupsResult(DiscordEmbed? Embed, string? Problem, List<Character> Characters, List<string> LeftOut);
+
+    // Lets the person who made the groups reply with "Kish + Synn" to keep people together, "- Kish" to take someone
+    // out of their premade, or "Delibree (Cleric 44)" to add or correct someone. Replies add up.
     private async Task UpdateGroupsFromReplies(InteractivityExtension interactivity, DiscordMessage message,
-        ulong channelId, ulong userId, Game game, string names) {
+        ulong channelId, ulong userId, Game game, string names, List<Character> characters) {
         var key = (channelId, userId);
         LatestGroups[key] = message.Id;
         try {
+            var allowedClasses = await Database.GetAllowedClasses(game.Id);
             while (true) {
-                // Names start with a letter, which also skips other bot commands
+                var roster = await Database.GetRoster(game.Id);
                 var reply = await interactivity.WaitForMessageAsync(
-                    x => x.Author?.Id == userId && x.ChannelId == channelId && x.Content.Contains('+') &&
-                         char.IsLetter(x.Content[0]), TimeSpan.FromMinutes(GroupsReplyMinutes));
+                    x => x.Author?.Id == userId && x.ChannelId == channelId &&
+                         GroupRequest.IsReply(x.Content, characters, roster, allowedClasses),
+                    TimeSpan.FromMinutes(GroupsReplyMinutes));
                 if (reply.TimedOut || LatestGroups.GetValueOrDefault(key) != message.Id) return;
 
-                var (embed, problem) = await CreateGroups(game, $"{names.Replace('+', ',')},{reply.Result.Content}");
-                await message.ModifyAsync(embed is not null
-                    ? new DiscordMessageBuilder().AddEmbed(embed)
-                    : new DiscordMessageBuilder().WithContent(problem!));
+                var result = await CreateGroups(game, $"{names},{reply.Result.Content}");
+                if (result.Embed is null) {
+                    // Leave the groups as they were
+                    ShowGroupsProblem(message, result.Problem!).Forget();
+                }
+                else {
+                    await message.ModifyAsync(new DiscordMessageBuilder().AddEmbed(result.Embed));
+                    // Forget names that couldn't be used, so a typo isn't reported again after the next reply
+                    names = $"{names},{GroupRequest.Without(reply.Result.Content, result.LeftOut)}";
+                    characters = result.Characters;
+                }
+
                 await reply.Result.SafeDeleteAsync();
             }
         }
@@ -514,22 +529,31 @@ public class GuildCommands {
         }
     }
 
+    private static async Task ShowGroupsProblem(DiscordMessage message, string problem) {
+        var warning = await message.RespondAsync(problem);
+        await Task.Delay(TimeSpan.FromSeconds(Constants.LongResponseDelay));
+        await warning.SafeDeleteAsync();
+    }
+
     // Returns either the groups or the reason they couldn't be made
-    private async Task<(DiscordEmbed?, string?)> CreateGroups(Game game, string text) {
-        var (names, premadeNames) = GroupRequest.Parse(text);
+    private async Task<GroupsResult> CreateGroups(Game game, string text) {
+        var entries = GroupRequest.Parse(text);
+        var names = entries.Where(e => !e.Separate).SelectMany(e => e.Names)
+            .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
         if (names.Count > MaxGroupsCharacters) {
-            return (null, $"That's {names.Count} names. The most I can group at once is {MaxGroupsCharacters}.");
+            return new GroupsResult(null,
+                $"That's {names.Count} names. The most I can group at once is {MaxGroupsCharacters}.", [], []);
         }
 
-        var (found, notes) = await FindCharactersToGroup(game.Id, names);
+        var (found, notes) = await GroupCharacterFinder.Find(Database, game.Id, names,
+            await Database.GetAllowedClasses(game.Id));
         var characters = found.Values.DistinctBy(c => c.Id).ToList();
         if (characters.Count < 2) {
             notes.Add("I need at least two characters. Separate the names with commas: `!groups Kish, Synn, Great Name`");
-            return (null, Shorten(string.Join("\n", notes), 1900));
+            return new GroupsResult(null, Shorten(string.Join("\n", notes), 1900), characters, []);
         }
 
-        var premades = GroupRequest.MergePremades(premadeNames.Select(premade =>
-            premade.Where(found.ContainsKey).Select(name => found[name]).ToList()));
+        var premades = GroupRequest.FindPremades(entries, found);
         var results = GroupBuilder.Build(characters, premades);
         var groups = results.Where(g => g.Count > 1).ToList();
         var alone = results.Where(g => g.Count == 1).Select(g => g[0]).ToList();
@@ -542,7 +566,7 @@ public class GuildCommands {
         var embed = new DiscordEmbedBuilder()
             .WithTitle($"Groups for {game.Name}")
             .WithColor(DiscordColor.CornflowerBlue)
-            .WithFooter($"To keep people together, reply within {GroupsReplyMinutes} minutes: Kish + Synn, Elra + Mira");
+            .WithFooter($"To adjust, reply within {GroupsReplyMinutes} minutes. Keep together: Kish + Synn. Undo: - Kish");
         if (notes.Count > 0) embed.WithDescription(Shorten(string.Join("\n", notes), 900));
 
         var roster = await Database.GetRoster(game.Id);
@@ -556,7 +580,7 @@ public class GuildCommands {
                 Shorten(string.Join("\n", alone.Select(GroupFormatter.Describe)), 1024));
         }
 
-        return (embed.Build(), null);
+        return new GroupsResult(embed.Build(), null, characters, names.Where(n => !found.ContainsKey(n)).ToList());
     }
 
     private static string Shorten(string text, int maxLength) {
@@ -566,51 +590,6 @@ public class GuildCommands {
     private async Task<bool> IsRaidLeader(CommandContext ctx, int gameId) {
         var roleMappings = await Database.GetRoleMappings(gameId);
         return ctx.Member!.Roles.Any(r => roleMappings.TryGetValue(r.Id, out var status) && status == "raid-leader");
-    }
-
-    // Leaves out any name it can't use and explains why in the notes, so one typo doesn't stop the rest
-    private async Task<(Dictionary<string, Character>, List<string>)> FindCharactersToGroup(int gameId,
-        List<string> entries) {
-        var characters = new Dictionary<string, Character>(StringComparer.OrdinalIgnoreCase);
-        var notes = new List<string>();
-        var allowedClasses = await Database.GetAllowedClasses(gameId);
-
-        foreach (var entry in entries) {
-            var matches = await Database.GetCharactersByName(gameId, entry);
-            if (matches.Count == 0) {
-                // "Synn Cleric 45" picks one when several players have a Synn
-                var wanted = CharacterArgs.Parse(entry, allowedClasses);
-                matches = await Database.GetCharactersByName(gameId, wanted.Name);
-                if (matches.Any(c => c.UserId != matches[0].UserId)) {
-                    var narrowed = matches.Where(c =>
-                        (wanted.Class is null || wanted.Class.Equals(c.Class, StringComparison.OrdinalIgnoreCase)) &&
-                        (wanted.Level is null || wanted.Level == c.Level)).ToList();
-                    if (narrowed.Count > 0) matches = narrowed;
-                }
-            }
-
-            if (matches.Count == 0) {
-                notes.Add($"Left out {entry}: not on the roster.");
-                continue;
-            }
-
-            if (matches.Any(c => c.UserId != matches[0].UserId)) {
-                var options = matches.Select(c => $"`{c.CharacterName} {c.Class} {c.Level}`");
-                notes.Add($"Left out {entry}: several players have that name. Use {string.Join(" or ", options)}.");
-                continue;
-            }
-
-            var character = matches[0];
-            var samePlayer = characters.Values.FirstOrDefault(c => c.UserId == character.UserId);
-            if (samePlayer is not null && samePlayer.Id != character.Id) {
-                notes.Add($"Left out {character.CharacterName}: same player as {samePlayer.CharacterName}.");
-                continue;
-            }
-
-            characters[entry] = character;
-        }
-
-        return (characters, notes);
     }
 
     [Command("describe")]

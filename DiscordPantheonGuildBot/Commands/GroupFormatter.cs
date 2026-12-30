@@ -30,7 +30,7 @@ public static class GroupFormatter {
                 // Only damage can be spared without leaving another gap
                 where GroupRules.RoleOf(current.Class) == GroupRole.Damage
                 from other in roster
-                where other.UserId == current.UserId && fills(other) &&
+                where other.UserId == current.UserId && other.Id != current.Id && fills(other) &&
                       GroupBuilder.CanEarnXp(@group.Where(c => c.Id != current.Id).Append(other).ToList())
                 orderby other.Level descending
                 select $" {current.CharacterName}'s player could bring {Describe(other)}.").FirstOrDefault();
