@@ -7,10 +7,11 @@ public static class GroupFormatter {
         return $"{c.CharacterName} ({c.Class ?? "no class"} {c.Level})";
     }
 
-    public static string DescribePremade(List<Character> premade, List<List<Character>> groups) {
+    public static string DescribePremade(List<Character> premade, List<List<Character>> groups,
+        string label = "Group") {
         var parts = premade.GroupBy(p => groups.FindIndex(g => g.Any(c => c.Id == p.Id))).OrderByDescending(p => p.Count())
             .Select(p => (Names: string.Join(" + ", p.Select(c => c.CharacterName)),
-                Place: p.Key < 0 ? "not grouped" : $"Group {p.Key + 1}")).ToList();
+                Place: p.Key < 0 ? "not grouped" : $"{label} {p.Key + 1}")).ToList();
         return parts.Count == 1
             ? $"Kept together: {parts[0].Names} ({parts[0].Place})."
             : $"Couldn't keep everyone together because of XP range or group size: {string.Join(", ", parts.Select(p => $"{p.Names} ({p.Place})"))}.";

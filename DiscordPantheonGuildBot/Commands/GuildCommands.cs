@@ -448,6 +448,20 @@ public class GuildCommands {
     public async Task BuildGroups(CommandContext ctx,
         [Description("Character names separated by commas. Join names with + to keep them together. For someone not on the roster: Delibree (Cleric 44)")] [RemainingText]
         string names) {
+        await PostGroups(ctx, names, false, null);
+    }
+
+    // !camps 3 Kish + Synn, Borin, Great Name
+    [Command("camps")]
+    [Description("Makes groups by level for separate camps. Officers and raid leaders. Ex. !camps 3 Kish, Synn, Borin")]
+    public async Task BuildCamps(CommandContext ctx,
+        [Description("How many camps (optional), then character names as for !groups.")] [RemainingText]
+        string names) {
+        var (count, rest) = GroupRequest.ReadCampCount(names);
+        await PostGroups(ctx, rest, true, count);
+    }
+
+    private async Task PostGroups(CommandContext ctx, string names, bool camps, int? count) {
         try {
             var (hasGame, game) = await EnsureGame(ctx);
             if (!hasGame) return;
@@ -457,7 +471,7 @@ public class GuildCommands {
                 return;
             }
 
-            var result = await CreateGroups(game, names);
+            var result = await CreateGroups(game, names, camps, count);
             if (result.Embed is null) {
                 ctx.TimedMessageAsync(result.Problem!, Constants.ListResponseDelay).Forget();
                 return;
@@ -470,10 +484,10 @@ public class GuildCommands {
 
             var interactivity = ctx.Client.ServiceProvider.GetRequiredService<InteractivityExtension>();
             UpdateGroupsFromReplies(interactivity, message, ctx.Channel.Id, ctx.User.Id, game, names,
-                result.Characters).Forget();
+                result.Characters, camps, count).Forget();
         }
         catch (Exception ex) {
-            Logger.LogError(ex, "Error BuildGroups.");
+            Logger.LogError(ex, "Error PostGroups.");
         }
         finally {
             if (ctx is TextCommandContext textCtx) {
@@ -494,7 +508,7 @@ public class GuildCommands {
     // out of their premade, "Delibree (Cleric 44)" to add or correct someone, or
     // "rebuild" to use the latest roster. Replies add up.
     private async Task UpdateGroupsFromReplies(InteractivityExtension interactivity, DiscordMessage message,
-        ulong channelId, ulong userId, Game game, string names, List<Character> characters) {
+        ulong channelId, ulong userId, Game game, string names, List<Character> characters, bool camps, int? count) {
         var key = (channelId, userId);
         LatestGroups[key] = message.Id;
         try {
@@ -509,7 +523,7 @@ public class GuildCommands {
 
                 // The roster is looked up every time, so a rebuild needs no changes to the request
                 var change = GroupRequest.IsRebuild(reply.Result.Content) ? "" : reply.Result.Content;
-                var result = await CreateGroups(game, $"{names},{change}");
+                var result = await CreateGroups(game, $"{names},{change}", camps, count);
                 if (result.Embed is null) {
                     // Leave the groups as they were
                     ShowGroupsProblem(message, result.Problem!).Forget();
@@ -539,7 +553,7 @@ public class GuildCommands {
     }
 
     // Returns either the groups or the reason they couldn't be made
-    private async Task<GroupsResult> CreateGroups(Game game, string text) {
+    private async Task<GroupsResult> CreateGroups(Game game, string text, bool camps, int? count) {
         var entries = GroupRequest.Parse(text);
         var names = entries.Where(e => !e.Separate).SelectMany(e => e.Names)
             .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
@@ -552,31 +566,42 @@ public class GuildCommands {
             await Database.GetAllowedClasses(game.Id));
         var characters = found.Values.DistinctBy(c => c.Id).ToList();
         if (characters.Count < 2) {
-            notes.Add("I need at least two characters. Separate the names with commas: `!groups Kish, Synn, Great Name`");
+            notes.Add($"I need at least two characters. Separate the names with commas: `{(camps ? "!camps 3" : "!groups")} Kish, Synn, Great Name`");
             return new GroupsResult(null, Shorten(string.Join("\n", notes), 1900), characters, []);
         }
 
         var premades = GroupRequest.FindPremades(entries, found);
-        var results = GroupBuilder.Build(characters, premades);
+        var results = GroupBuilder.Build(characters, premades, camps, count);
         var groups = results.Where(g => g.Count > 1).ToList();
         var alone = results.Where(g => g.Count == 1).Select(g => g[0]).ToList();
 
-        notes.AddRange(premades.Select(premade => GroupFormatter.DescribePremade(premade, groups)));
+        var label = camps ? "Camp" : "Group";
+        notes.AddRange(premades.Select(premade => GroupFormatter.DescribePremade(premade, groups, label)));
+        if (count is not null && groups.Count > count) {
+            notes.Add($"Made {groups.Count} camps, not {count}, so everyone can earn XP in groups of up to {GroupRules.MaxGroupSize}.");
+        }
+        else if (count is not null && groups.Count < count) {
+            notes.Add($"Made {groups.Count} camps, not {count}, because there aren't enough people who can earn XP together.");
+        }
+
         var damage = groups.Select(GroupBuilder.Damage).ToList();
-        if (groups.Count > 1 && damage.Max() > damage.Min() * 1.2) {
+        if (!camps && groups.Count > 1 && damage.Max() > damage.Min() * 1.2) {
             int strongest = damage.IndexOf(damage.Max()), weakest = damage.IndexOf(damage.Min());
             notes.Add($"Not an even match for kills: Group {strongest + 1} has estimated damage {damage[strongest]:0} and Group {weakest + 1} has {damage[weakest]:0}.");
         }
 
         var embed = new DiscordEmbedBuilder()
-            .WithTitle($"Groups for {game.Name}")
+            .WithTitle($"{label}s for {game.Name}")
             .WithColor(DiscordColor.CornflowerBlue)
             .WithFooter($"To adjust, reply within {GroupsReplyMinutes} minutes. Keep together: Kish + Synn. Undo: - Kish. Use the latest roster: rebuild");
         if (notes.Count > 0) embed.WithDescription(Shorten(string.Join("\n", notes), 900));
 
         var roster = await Database.GetRoster(game.Id);
         for (var i = 0; i < groups.Count; i++) {
-            embed.AddField($"Group {i + 1} (average level {groups[i].Average(c => c.Level):0}, damage {damage[i]:0})",
+            var details = camps
+                ? $"levels {groups[i].Min(c => c.Level)}–{groups[i].Max(c => c.Level)}"
+                : $"average level {groups[i].Average(c => c.Level):0}, damage {damage[i]:0}";
+            embed.AddField($"{label} {i + 1} ({details})",
                 Shorten(GroupFormatter.Describe(groups[i], roster), 1024));
         }
 

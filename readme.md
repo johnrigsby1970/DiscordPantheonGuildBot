@@ -50,6 +50,7 @@ The bot uses a SQLite database (`guildbot.db` by default) to store all data. Con
 - `!setroster` - An officer level command to update a pinned roster message and associated attachments.
 - `!showroster` - Display the guild roster.
 - `!groups <name>, <name>, ...` - Split a list of characters into balanced groups. Allowed for officers, raid leaders and leaders. See [Group Builder](#group-builder).
+- `!camps [number] <name>, <name>, ...` - Split a list of characters into groups by level, for events where groups go to separate camps. Allowed for officers, raid leaders and leaders. See [Camps](#camps).
 - `!promote <member> <role>` - Promote a Discord member within the guild to a specified level, member, officer, leader.
 - `!removeeuser <member>` - a leader level command to remove all characters for a Discord member.
 - `!cleanroster <member>` - a leader level command to remove all characters that are not owned by a current Discord member.
@@ -105,6 +106,23 @@ The group size, XP rule, class roles and damage shares are in `Commands/GroupRul
 - Premades it had to split.
 
 It only knows class and level, not gear or skill, so treat the result as a strong first draft. Each list can have one character per player, and the groups are only as good as the levels on the roster.
+
+### Camps
+`!camps` makes groups by level, for events where each group goes to its own camp and they don't compete for kills. Use `!groups` when everyone fights the same mobs.
+
+- `!camps 3 Kish, Synn, Borin, Elra, Mira` - Make three camps, listed from highest level to lowest. Without a number, it makes as few as possible.
+- Names, `+` premades, `Delibree (Cleric 44)` and replies all work as they do for `!groups`.
+
+When goals conflict, the higher one wins:
+1. Everyone earns XP.
+2. Nobody is left alone, if it can be avoided.
+3. Premades stay together.
+4. Every camp has at least 4 people, if possible. Beyond that, sizes don't have to match.
+5. Every camp has a tank and a healer.
+6. Every camp has crowd control.
+7. Levels within each camp are as close as possible.
+
+A complete camp matters more than close levels, so a high-level tank may join a lower camp that has none. Damage isn't compared.
 
 ### Game Management
 - `!game create <name>` - Create a new game entry.

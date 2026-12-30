@@ -41,6 +41,12 @@ public static class GroupRequest {
         static bool IsIn(List<Character> characters, string name) => characters.Any(c => SameName(name, c.CharacterName));
     }
 
+    // "3 Kish, Synn" asks for three camps
+    public static (int? Count, string Names) ReadCampCount(string text) {
+        var match = Regex.Match(text, @"^\s*(\d{1,2})(?:[\s,:]+|$)");
+        return match.Success ? (int.Parse(match.Groups[1].Value), text[match.Length..]) : (null, text);
+    }
+
     // The same request without the given names
     public static string Without(string text, ICollection<string> names) {
         return string.Join(", ", Parse(text)
