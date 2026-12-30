@@ -49,6 +49,7 @@ The bot uses a SQLite database (`guildbot.db` by default) to store all data. Con
 - `!list` - List characters for Discord member.
 - `!setroster` - An officer level command to update a pinned roster message and associated attachments.
 - `!showroster` - Display the guild roster.
+- `!groups <name>, <name>, ...` - Split a list of characters into balanced groups of up to 6 that can all earn XP together. Join names with `+` to keep them together, e.g. `!groups Kish + Synn, Borin, Fenn`, or reply with `Kish + Synn` within 5 minutes of the groups being posted. Allowed for officers, raid leaders and leaders.
 - `!promote <member> <role>` - Promote a Discord member within the guild to a specified level, member, officer, leader.
 - `!removeeuser <member>` - a leader level command to remove all characters for a Discord member.
 - `!cleanroster <member>` - a leader level command to remove all characters that are not owned by a current Discord member.
